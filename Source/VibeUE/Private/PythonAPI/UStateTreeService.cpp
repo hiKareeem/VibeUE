@@ -1,10 +1,14 @@
 // Copyright Buckley Builds LLC 2026
 
 #include "PythonAPI/UStateTreeService.h"
+
+#include "AIController.h"
 #if WITH_EDITOR
 #include "StateTreeEditorData.h"
 #include "StateTreeEditingSubsystem.h"
+#include "StateTreeSchema.h"
 #include "Editor.h"
+#include "EditorAssetLibrary.h"
 #include "Misc/PackageName.h"
 #include "UObject/SavePackage.h"
 #include "HAL/FileManager.h"
@@ -366,6 +370,301 @@ TArray<FString> UStateTreeService::ListPropertyBindings(const FString& AssetPath
     }
 
     return Out;
+}
+
+bool UStateTreeService::AddContextBindingToNode(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex, const FString& TargetPropertyName, const FString& ContextName)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty() || NodeArray.IsEmpty() || TargetPropertyName.IsEmpty() || ContextName.IsEmpty()) return false;
+    UStateTree* StateTree = Cast<UStateTree>(UEditorAssetLibrary::LoadAsset(AssetPath));
+    if (!StateTree) return false;
+    UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+    if (!EditorData) return false;
+
+    const UStateTreeSchema* Schema = StateTree->GetSchema();
+    if (!Schema) return false;
+
+    const FStateTreeExternalDataDesc* ContextDesc = nullptr;
+    for (const FStateTreeExternalDataDesc& Desc : Schema->GetContextDataDescs())
+    {
+        if (Desc.Name.ToString().Equals(ContextName, ESearchCase::IgnoreCase))
+        {
+            ContextDesc = &Desc;
+            break;
+        }
+    }
+    if (!ContextDesc || !ContextDesc->ID.IsValid()) return false;
+
+    TArray<FStateTreeEditorNode>* NodeArrayPtr = nullptr;
+    UStateTreeState* TargetState = nullptr;
+    if (NodeArray.Equals(TEXT("GlobalTasks"), ESearchCase::IgnoreCase))
+    {
+        NodeArrayPtr = &EditorData->GlobalTasks;
+    }
+    else
+    {
+        if (StateName.IsEmpty()) return false;
+        TFunction<UStateTreeState*(UStateTreeState*)> FindInState;
+        FindInState = [&](UStateTreeState* Node)->UStateTreeState*
+        {
+            if (!Node) return nullptr;
+            if (Node->Name.ToString() == StateName) return Node;
+            for (TObjectPtr<UStateTreeState> Child : Node->Children)
+            {
+                UStateTreeState* Found = FindInState(Child);
+                if (Found) return Found;
+            }
+            return nullptr;
+        };
+        for (TObjectPtr<UStateTreeState> ST : EditorData->SubTrees)
+        {
+            UStateTreeState* Found = FindInState(ST);
+            if (Found)
+            {
+                TargetState = Found;
+                break;
+            }
+        }
+        if (!TargetState) return false;
+        if (NodeArray.Equals(TEXT("Tasks"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->Tasks;
+        else if (NodeArray.Equals(TEXT("EnterConditions"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->EnterConditions;
+        else if (NodeArray.Equals(TEXT("Considerations"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->Considerations;
+        else return false;
+    }
+
+    if (!NodeArrayPtr) return false;
+    if (NodeIndex < 0 || NodeIndex >= NodeArrayPtr->Num()) return false;
+
+    FStateTreeEditorNode& Node = (*NodeArrayPtr)[NodeIndex];
+    if (!Node.ID.IsValid()) return false;
+
+    const FPropertyBindingPath SourcePath(ContextDesc->ID);
+    const FPropertyBindingPath TargetPath(Node.ID, FName(*TargetPropertyName));
+
+    if (GEditor) GEditor->BeginTransaction(FText::FromString(TEXT("UStateTreeService::AddContextBindingToNode")));
+    EditorData->Modify();
+    EditorData->AddPropertyBinding(SourcePath, TargetPath);
+    EditorData->OnPropertyBindingChanged(SourcePath, TargetPath);
+    if (UPackage* Package = StateTree->GetOutermost()) Package->SetDirtyFlag(true);
+    if (UStateTreeEditingSubsystem* EditingSubsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+    {
+        EditingSubsystem->ValidateStateTree(StateTree);
+    }
+    if (GEditor) GEditor->EndTransaction();
+    SaveAsset(AssetPath);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool UStateTreeService::SetSchemaContextActorClass(const FString& AssetPath, const FString& ClassPath)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty() || ClassPath.IsEmpty()) return false;
+    UStateTree* StateTree = Cast<UStateTree>(UEditorAssetLibrary::LoadAsset(AssetPath));
+    if (!StateTree) return false;
+    UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+
+    UStateTreeSchema* Schema = nullptr;
+    if (EditorData && EditorData->Schema)
+    {
+        Schema = EditorData->Schema;
+    }
+    else
+    {
+        if (FObjectProperty* SchemaProp = FindFProperty<FObjectProperty>(UStateTree::StaticClass(), TEXT("Schema")))
+        {
+            Schema = Cast<UStateTreeSchema>(SchemaProp->GetObjectPropertyValue_InContainer(StateTree));
+        }
+    }
+
+    if (!Schema) return false;
+
+    UClass* NewClass = LoadClass<AActor>(nullptr, *ClassPath);
+    if (!NewClass) return false;
+
+    FProperty* Prop = FindFProperty<FProperty>(Schema->GetClass(), TEXT("ContextActorClass"));
+    FClassProperty* ClassProp = CastField<FClassProperty>(Prop);
+    if (!ClassProp) return false;
+
+    if (GEditor) GEditor->BeginTransaction(FText::FromString(TEXT("UStateTreeService::SetSchemaContextActorClass")));
+    Schema->Modify();
+    if (EditorData) EditorData->Modify();
+    ClassProp->SetPropertyValue_InContainer(Schema, NewClass);
+
+    if (UPackage* Package = StateTree->GetOutermost()) Package->SetDirtyFlag(true);
+    if (UStateTreeEditingSubsystem* EditingSubsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+    {
+        EditingSubsystem->ValidateStateTree(StateTree);
+    }
+    if (GEditor) GEditor->EndTransaction();
+    SaveAsset(AssetPath);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool UStateTreeService::SetSchemaAIControllerClass(const FString& AssetPath, const FString& ClassPath)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty() || ClassPath.IsEmpty()) return false;
+    UStateTree* StateTree = Cast<UStateTree>(UEditorAssetLibrary::LoadAsset(AssetPath));
+    if (!StateTree) return false;
+    UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+
+    UStateTreeSchema* Schema = nullptr;
+    if (EditorData && EditorData->Schema)
+    {
+        Schema = EditorData->Schema;
+    }
+    else
+    {
+        if (FObjectProperty* SchemaProp = FindFProperty<FObjectProperty>(UStateTree::StaticClass(), TEXT("Schema")))
+        {
+            Schema = Cast<UStateTreeSchema>(SchemaProp->GetObjectPropertyValue_InContainer(StateTree));
+        }
+    }
+
+    if (!Schema) return false;
+
+    UClass* NewClass = LoadClass<AAIController>(nullptr, *ClassPath);
+    if (!NewClass) return false;
+
+    FProperty* Prop = FindFProperty<FProperty>(Schema->GetClass(), TEXT("AIControllerClass"));
+    FClassProperty* ClassProp = CastField<FClassProperty>(Prop);
+    if (!ClassProp) return false;
+
+    if (GEditor) GEditor->BeginTransaction(FText::FromString(TEXT("UStateTreeService::SetSchemaAIControllerClass")));
+    Schema->Modify();
+    if (EditorData) EditorData->Modify();
+    ClassProp->SetPropertyValue_InContainer(Schema, NewClass);
+
+    if (UPackage* Package = StateTree->GetOutermost()) Package->SetDirtyFlag(true);
+    if (UStateTreeEditingSubsystem* EditingSubsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+    {
+        EditingSubsystem->ValidateStateTree(StateTree);
+    }
+    if (GEditor) GEditor->EndTransaction();
+    SaveAsset(AssetPath);
+    return true;
+#else
+    return false;
+#endif
+}
+
+static TSharedPtr<FJsonObject> MakeExternalDataDescJson(const FStateTreeExternalDataDesc& Desc)
+{
+    TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+    Obj->SetStringField(TEXT("Name"), Desc.Name.ToString());
+    Obj->SetStringField(TEXT("Struct"), Desc.Struct ? Desc.Struct->GetPathName() : TEXT(""));
+    Obj->SetStringField(TEXT("Requirement"), StaticEnum<EStateTreeExternalDataRequirement>()->GetNameStringByValue((int64)Desc.Requirement));
+#if WITH_EDITORONLY_DATA
+    Obj->SetStringField(TEXT("ID"), Desc.ID.ToString());
+#endif
+    return Obj;
+}
+
+FString UStateTreeService::GetSchemaInfoJson(const FString& AssetPath)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty()) return FString();
+    UStateTree* StateTree = Cast<UStateTree>(UEditorAssetLibrary::LoadAsset(AssetPath));
+    if (!StateTree) return FString();
+
+    UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+    UStateTreeSchema* Schema = nullptr;
+    if (EditorData && EditorData->Schema)
+    {
+        Schema = EditorData->Schema;
+    }
+    else
+    {
+        if (FObjectProperty* SchemaProp = FindFProperty<FObjectProperty>(UStateTree::StaticClass(), TEXT("Schema")))
+        {
+            Schema = Cast<UStateTreeSchema>(SchemaProp->GetObjectPropertyValue_InContainer(StateTree));
+        }
+    }
+
+    TSharedPtr<FJsonObject> Obj = MakeShared<FJsonObject>();
+    Obj->SetStringField(TEXT("SchemaClass"), Schema ? Schema->GetClass()->GetPathName() : TEXT(""));
+    Obj->SetStringField(TEXT("ContextActorClass"), TEXT(""));
+    Obj->SetStringField(TEXT("AIControllerClass"), TEXT(""));
+
+    if (Schema)
+    {
+        if (FObjectProperty* ContextProp = FindFProperty<FObjectProperty>(Schema->GetClass(), TEXT("ContextActorClass")))
+        {
+            if (UObject* ObjVal = ContextProp->GetObjectPropertyValue_InContainer(Schema))
+            {
+                Obj->SetStringField(TEXT("ContextActorClass"), ObjVal->GetPathName());
+            }
+        }
+        if (FObjectProperty* AIProp = FindFProperty<FObjectProperty>(Schema->GetClass(), TEXT("AIControllerClass")))
+        {
+            if (UObject* ObjVal = AIProp->GetObjectPropertyValue_InContainer(Schema))
+            {
+                Obj->SetStringField(TEXT("AIControllerClass"), ObjVal->GetPathName());
+            }
+        }
+    }
+
+    FString Out;
+    TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
+    FJsonSerializer::Serialize(Obj.ToSharedRef(), Writer);
+    return Out;
+#else
+    return FString();
+#endif
+}
+
+FString UStateTreeService::GetContextDataDescsJson(const FString& AssetPath)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty()) return FString();
+    UStateTree* StateTree = Cast<UStateTree>(UEditorAssetLibrary::LoadAsset(AssetPath));
+    if (!StateTree) return FString();
+
+    TArray<TSharedPtr<FJsonValue>> Arr;
+    for (const FStateTreeExternalDataDesc& Desc : StateTree->GetContextDataDescs())
+    {
+        Arr.Add(MakeShared<FJsonValueObject>(MakeExternalDataDescJson(Desc)));
+    }
+
+    TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+    Root->SetArrayField(TEXT("ContextDataDescs"), Arr);
+    FString Out;
+    TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
+    FJsonSerializer::Serialize(Root.ToSharedRef(), Writer);
+    return Out;
+#else
+    return FString();
+#endif
+}
+
+FString UStateTreeService::GetExternalDataDescsJson(const FString& AssetPath)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty()) return FString();
+    UStateTree* StateTree = Cast<UStateTree>(UEditorAssetLibrary::LoadAsset(AssetPath));
+    if (!StateTree) return FString();
+
+    TArray<TSharedPtr<FJsonValue>> Arr;
+    for (const FStateTreeExternalDataDesc& Desc : StateTree->GetExternalDataDescs())
+    {
+        Arr.Add(MakeShared<FJsonValueObject>(MakeExternalDataDescJson(Desc)));
+    }
+
+    TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+    Root->SetArrayField(TEXT("ExternalDataDescs"), Arr);
+    FString Out;
+    TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
+    FJsonSerializer::Serialize(Root.ToSharedRef(), Writer);
+    return Out;
+#else
+    return FString();
+#endif
 }
 
 bool UStateTreeService::AddPropertyBinding(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex, const FString& FieldName, const FString& BindingJson)
@@ -925,6 +1224,99 @@ bool UStateTreeService::SetNodeStructFieldAsJson(const FString& AssetPath, const
     FJsonSerializer::Serialize(Obj.ToSharedRef(), Writer);
     return SetNodeStructFromJson(AssetPath, StateName, NodeArray, NodeIndex, Out);
 }
+
+bool UStateTreeService::SetNodeStructFieldAsJsonOnNode(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex, const FString& FieldName, const FString& JsonValue)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty() || NodeArray.IsEmpty() || FieldName.IsEmpty()) return false;
+    UStateTree* StateTree = Cast<UStateTree>(UEditorAssetLibrary::LoadAsset(AssetPath));
+    if (!StateTree) return false;
+    UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+    if (!EditorData) return false;
+
+    TArray<FStateTreeEditorNode>* NodeArrayPtr = nullptr;
+    UStateTreeState* TargetState = nullptr;
+    if (NodeArray.Equals(TEXT("GlobalTasks"), ESearchCase::IgnoreCase))
+    {
+        NodeArrayPtr = &EditorData->GlobalTasks;
+    }
+    else
+    {
+        if (StateName.IsEmpty()) return false;
+        TFunction<UStateTreeState*(UStateTreeState*)> FindInState;
+        FindInState = [&](UStateTreeState* Node)->UStateTreeState*
+        {
+            if (!Node) return nullptr;
+            if (Node->Name.ToString() == StateName) return Node;
+            for (TObjectPtr<UStateTreeState> Child : Node->Children)
+            {
+                UStateTreeState* Found = FindInState(Child);
+                if (Found) return Found;
+            }
+            return nullptr;
+        };
+        for (TObjectPtr<UStateTreeState> ST : EditorData->SubTrees)
+        {
+            UStateTreeState* Found = FindInState(ST);
+            if (Found) { TargetState = Found; break; }
+        }
+        if (!TargetState) return false;
+        if (NodeArray.Equals(TEXT("Tasks"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->Tasks;
+        else if (NodeArray.Equals(TEXT("EnterConditions"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->EnterConditions;
+        else if (NodeArray.Equals(TEXT("Considerations"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->Considerations;
+        else return false;
+    }
+
+    if (!NodeArrayPtr) return false;
+    if (NodeIndex < 0 || NodeIndex >= NodeArrayPtr->Num()) return false;
+
+    FStateTreeEditorNode& Node = (*NodeArrayPtr)[NodeIndex];
+    UScriptStruct* NodeStruct = const_cast<UScriptStruct*>(Node.Node.GetScriptStruct());
+    void* NodePtr = Node.Node.GetMutableMemory();
+    if (!NodeStruct || !NodePtr) return false;
+
+    FString CurrentJson;
+    if (!FJsonObjectConverter::UStructToJsonObjectString(NodeStruct, NodePtr, CurrentJson, 0, 0))
+    {
+        return false;
+    }
+
+    TSharedPtr<FJsonObject> Obj;
+    TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(CurrentJson);
+    if (!FJsonSerializer::Deserialize(Reader, Obj) || !Obj.IsValid()) return false;
+
+    TSharedPtr<FJsonValue> NewVal;
+    TSharedRef<TJsonReader<>> R2 = TJsonReaderFactory<>::Create(JsonValue);
+    TSharedPtr<FJsonObject> TempObj;
+    if (FJsonSerializer::Deserialize(R2, TempObj) && TempObj.IsValid()) NewVal = MakeShared<FJsonValueObject>(TempObj);
+    else {
+        double Num; if (FDefaultValueHelper::ParseDouble(JsonValue, Num)) NewVal = MakeShared<FJsonValueNumber>(Num);
+        else if (JsonValue.Equals(TEXT("true"), ESearchCase::IgnoreCase)) NewVal = MakeShared<FJsonValueBoolean>(true);
+        else if (JsonValue.Equals(TEXT("false"), ESearchCase::IgnoreCase)) NewVal = MakeShared<FJsonValueBoolean>(false);
+        else NewVal = MakeShared<FJsonValueString>(JsonValue);
+    }
+    Obj->SetField(FieldName, NewVal);
+
+    FString OutJson;
+    TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutJson);
+    FJsonSerializer::Serialize(Obj.ToSharedRef(), Writer);
+
+    if (!FJsonObjectConverter::JsonObjectToUStruct(Obj.ToSharedRef(), NodeStruct, NodePtr, 0, 0))
+    {
+        return false;
+    }
+
+    if (UPackage* Package = StateTree->GetOutermost()) Package->SetDirtyFlag(true);
+    if (UStateTreeEditingSubsystem* EditingSubsystem = GEditor->GetEditorSubsystem<UStateTreeEditingSubsystem>())
+    {
+        EditingSubsystem->ValidateStateTree(StateTree);
+    }
+    SaveAsset(AssetPath);
+    return true;
+#else
+    return false;
+#endif
+}
 #endif
 
 #if WITH_EDITOR
@@ -1117,6 +1509,63 @@ TArray<FString> UStateTreeService::ListNodeStructFields(const FString& AssetPath
         if (P) Out.Add(P->GetName());
     }
     return Out;
+}
+
+FString UStateTreeService::GetNodeStructTypes(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex)
+{
+#if WITH_EDITOR
+    if (AssetPath.IsEmpty() || NodeArray.IsEmpty()) return FString();
+    UStateTree* StateTree = Cast<UStateTree>(StaticLoadObject(UStateTree::StaticClass(), nullptr, *AssetPath));
+    if (!StateTree) return FString();
+    UStateTreeEditorData* EditorData = Cast<UStateTreeEditorData>(StateTree->EditorData);
+    if (!EditorData) return FString();
+
+    TArray<FStateTreeEditorNode>* NodeArrayPtr = nullptr;
+    UStateTreeState* TargetState = nullptr;
+    if (NodeArray.Equals(TEXT("GlobalTasks"), ESearchCase::IgnoreCase))
+    {
+        NodeArrayPtr = &EditorData->GlobalTasks;
+    }
+    else
+    {
+        if (StateName.IsEmpty()) return FString();
+        TFunction<UStateTreeState*(UStateTreeState*)> FindInState;
+        FindInState = [&](UStateTreeState* Node)->UStateTreeState*
+        {
+            if (!Node) return nullptr;
+            if (Node->Name.ToString() == StateName) return Node;
+            for (TObjectPtr<UStateTreeState> Child : Node->Children)
+            {
+                UStateTreeState* Found = FindInState(Child);
+                if (Found) return Found;
+            }
+            return nullptr;
+        };
+        for (TObjectPtr<UStateTreeState> ST : EditorData->SubTrees)
+        {
+            UStateTreeState* Found = FindInState(ST);
+            if (Found) { TargetState = Found; break; }
+        }
+        if (!TargetState) return FString();
+        if (NodeArray.Equals(TEXT("Tasks"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->Tasks;
+        else if (NodeArray.Equals(TEXT("EnterConditions"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->EnterConditions;
+        else if (NodeArray.Equals(TEXT("Considerations"), ESearchCase::IgnoreCase)) NodeArrayPtr = &TargetState->Considerations;
+        else return FString();
+    }
+
+    if (!NodeArrayPtr) return FString();
+    if (NodeIndex < 0 || NodeIndex >= NodeArrayPtr->Num()) return FString();
+
+    FStateTreeEditorNode& Node = (*NodeArrayPtr)[NodeIndex];
+    const UScriptStruct* InstanceStruct = Node.Instance.GetScriptStruct();
+    const UScriptStruct* NodeStruct = Node.Node.GetScriptStruct();
+
+    const FString InstanceName = InstanceStruct ? InstanceStruct->GetPathName() : TEXT("(none)");
+    const FString NodeName = NodeStruct ? NodeStruct->GetPathName() : TEXT("(none)");
+    return FString::Printf(TEXT("Instance=%s; Node=%s"), *InstanceName, *NodeName);
+#else
+    return FString();
+#endif
 }
 
 bool UStateTreeService::MoveNodeToState(const FString& AssetPath, const FString& FromStateName, const FString& NodeArray, int32 NodeIndex, const FString& ToStateName)
@@ -2367,59 +2816,119 @@ bool UStateTreeService::SetNodeParameter(const FString& AssetPath, const FString
 
     FStateTreeEditorNode& Node = (*NodeArrayPtr)[NodeIndex];
 
-    // Attempt to set property on Instance (if present) otherwise Node.Node (struct)
-    const UScriptStruct* SS = Node.Instance.GetScriptStruct();
-    void* ContainerPtr = Node.Instance.GetMutableMemory();
-    if (!ContainerPtr)
-    {
-        // fallback to node struct
-        SS = Node.Node.GetScriptStruct();
-        ContainerPtr = Node.Node.GetMutableMemory();
-    }
-    if (!SS || !ContainerPtr)
-    {
-        return false;
-    }
+    const UScriptStruct* InstanceStruct = Node.Instance.GetScriptStruct();
+    void* InstancePtr = Node.Instance.GetMutableMemory();
+    const UScriptStruct* NodeStruct = Node.Node.GetScriptStruct();
+    void* NodePtr = Node.Node.GetMutableMemory();
 
-    FProperty* Prop = FindFProperty<FProperty>(SS, *ParamName);
-    if (!Prop) return false;
+    auto TrySetProperty = [&](const UScriptStruct* Struct, void* ContainerPtr) -> bool
+    {
+        if (!Struct || !ContainerPtr)
+        {
+            return false;
+        }
 
-    if (FBoolProperty* BoolProp = CastField<FBoolProperty>(Prop))
-    {
-        bool b = (Value.ToLower() == TEXT("true") || Value == TEXT("1"));
-        BoolProp->SetPropertyValue_InContainer(ContainerPtr, b);
-    }
-    else if (FIntProperty* IntProp = CastField<FIntProperty>(Prop))
-    {
-        int32 V = FCString::Atoi(*Value);
-        IntProp->SetPropertyValue_InContainer(ContainerPtr, V);
-    }
-    else if (FInt64Property* Int64Prop = CastField<FInt64Property>(Prop))
-    {
-        int64 V = FCString::Atoi64(*Value);
-        Int64Prop->SetPropertyValue_InContainer(ContainerPtr, V);
-    }
-    else if (FFloatProperty* FloatProp = CastField<FFloatProperty>(Prop))
-    {
-        float V = FCString::Atof(*Value);
-        FloatProp->SetPropertyValue_InContainer(ContainerPtr, V);
-    }
-    else if (FNameProperty* NameProp = CastField<FNameProperty>(Prop))
-    {
-        FName N(*Value);
-        NameProp->SetPropertyValue_InContainer(ContainerPtr, N);
-    }
-    else if (FStrProperty* StrProp = CastField<FStrProperty>(Prop))
-    {
-        StrProp->SetPropertyValue_InContainer(ContainerPtr, Value);
-    }
-    else if (FTextProperty* TextProp = CastField<FTextProperty>(Prop))
-    {
-        TextProp->SetPropertyValue_InContainer(ContainerPtr, FText::FromString(Value));
-    }
-    else
-    {
+        FProperty* Prop = FindFProperty<FProperty>(Struct, *ParamName);
+        if (!Prop)
+        {
+            for (TFieldIterator<FProperty> It(Struct); It; ++It)
+            {
+                if (It->GetName().Equals(ParamName, ESearchCase::IgnoreCase))
+                {
+                    Prop = *It;
+                    break;
+                }
+            }
+        }
+        if (!Prop)
+        {
+            return false;
+        }
+
+        if (FBoolProperty* BoolProp = CastField<FBoolProperty>(Prop))
+        {
+            const bool b = (Value.ToLower() == TEXT("true") || Value == TEXT("1"));
+            BoolProp->SetPropertyValue_InContainer(ContainerPtr, b);
+            return true;
+        }
+        if (FEnumProperty* EnumProp = CastField<FEnumProperty>(Prop))
+        {
+            const UEnum* Enum = EnumProp->GetEnum();
+            int64 EnumValue = INDEX_NONE;
+            if (Enum)
+            {
+                EnumValue = Enum->GetValueByNameString(Value);
+            }
+            if (EnumValue == INDEX_NONE)
+            {
+                EnumValue = FCString::Atoi64(*Value);
+            }
+            EnumProp->GetUnderlyingProperty()->SetIntPropertyValue(EnumProp->ContainerPtrToValuePtr<void>(ContainerPtr), EnumValue);
+            return true;
+        }
+        if (FByteProperty* ByteProp = CastField<FByteProperty>(Prop))
+        {
+            uint8 ByteValue = 0;
+            if (ByteProp->Enum)
+            {
+                int64 EnumValue = ByteProp->Enum->GetValueByNameString(Value);
+                if (EnumValue == INDEX_NONE)
+                {
+                    EnumValue = FCString::Atoi64(*Value);
+                }
+                ByteValue = static_cast<uint8>(EnumValue);
+            }
+            else
+            {
+                ByteValue = static_cast<uint8>(FCString::Atoi(*Value));
+            }
+            ByteProp->SetPropertyValue_InContainer(ContainerPtr, ByteValue);
+            return true;
+        }
+        if (FIntProperty* IntProp = CastField<FIntProperty>(Prop))
+        {
+            const int32 V = FCString::Atoi(*Value);
+            IntProp->SetPropertyValue_InContainer(ContainerPtr, V);
+            return true;
+        }
+        if (FInt64Property* Int64Prop = CastField<FInt64Property>(Prop))
+        {
+            const int64 V = FCString::Atoi64(*Value);
+            Int64Prop->SetPropertyValue_InContainer(ContainerPtr, V);
+            return true;
+        }
+        if (FFloatProperty* FloatProp = CastField<FFloatProperty>(Prop))
+        {
+            const float V = FCString::Atof(*Value);
+            FloatProp->SetPropertyValue_InContainer(ContainerPtr, V);
+            return true;
+        }
+        if (FNameProperty* NameProp = CastField<FNameProperty>(Prop))
+        {
+            const FName N(*Value);
+            NameProp->SetPropertyValue_InContainer(ContainerPtr, N);
+            return true;
+        }
+        if (FStrProperty* StrProp = CastField<FStrProperty>(Prop))
+        {
+            StrProp->SetPropertyValue_InContainer(ContainerPtr, Value);
+            return true;
+        }
+        if (FTextProperty* TextProp = CastField<FTextProperty>(Prop))
+        {
+            TextProp->SetPropertyValue_InContainer(ContainerPtr, FText::FromString(Value));
+            return true;
+        }
+
         return false;
+    };
+
+    if (!TrySetProperty(InstanceStruct, InstancePtr))
+    {
+        if (!TrySetProperty(NodeStruct, NodePtr))
+        {
+            return false;
+        }
     }
 
     if (GEditor) GEditor->BeginTransaction(FText::FromString(TEXT("UStateTreeService::SetNodeParameter")));

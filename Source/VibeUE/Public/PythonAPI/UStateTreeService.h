@@ -225,6 +225,10 @@ public:
     UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
     static TArray<FString> ListNodeStructFields(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex);
 
+    /** Return struct type names for a node's Instance/Node structs (editor-only). */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static FString GetNodeStructTypes(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex);
+
     /** Move a node/editor task from one state to another (preserves node data but gives it a new GUID). */
     UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
     static bool MoveNodeToState(const FString& AssetPath, const FString& FromStateName, const FString& NodeArray, int32 NodeIndex, const FString& ToStateName);
@@ -270,8 +274,36 @@ public:
     UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
     static TArray<FString> ListBindingsFromNode(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex);
 
+    /** Add an editor binding from a context data source (e.g. Actor/AIController) to a node instance property. */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static bool AddContextBindingToNode(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex, const FString& TargetPropertyName, const FString& ContextName);
+
+    /** Update the StateTree schema's ContextActorClass (editor-only). ClassPath should be a UClass path like "/Script/BrawlUnit.BrawlUnitCharacter". */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static bool SetSchemaContextActorClass(const FString& AssetPath, const FString& ClassPath);
+
+    /** Update the StateTree schema's AIControllerClass (editor-only). ClassPath should be a UClass path like "/Script/AIModule.AIController". */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static bool SetSchemaAIControllerClass(const FString& AssetPath, const FString& ClassPath);
+
+    /** Dump schema info (class + context actor/AI controller classes) as JSON for inspection. */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static FString GetSchemaInfoJson(const FString& AssetPath);
+
+    /** Dump required context data descriptors from compiled StateTree as JSON. */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static FString GetContextDataDescsJson(const FString& AssetPath);
+
+    /** Dump required external data descriptors from compiled StateTree as JSON. */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static FString GetExternalDataDescsJson(const FString& AssetPath);
+
     UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
     static bool SetNodeStructFieldAsJson(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex, const FString& FieldName, const FString& JsonValue);
+
+    /** Set a field on the node struct (not instance data) using JSON parsing. */
+    UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")
+    static bool SetNodeStructFieldAsJsonOnNode(const FString& AssetPath, const FString& StateName, const FString& NodeArray, int32 NodeIndex, const FString& FieldName, const FString& JsonValue);
 
     /** Transition editing helpers (editor-only) */
     UFUNCTION(BlueprintCallable, Category = "VibeUE|StateTree")

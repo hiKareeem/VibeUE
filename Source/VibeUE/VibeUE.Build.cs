@@ -46,7 +46,7 @@ public class VibeUE : ModuleRules
 				"JsonUtilities",
 				"DeveloperSettings",
 				"ApplicationCore",      // For FPlatformApplicationMisc (clipboard, etc.)
-				"WebSockets"            // For ElevenLabs WebSocket connection
+				"WebSockets",            // For ElevenLabs WebSocket connection
 			}
 		);
 
@@ -72,7 +72,11 @@ public class VibeUE : ModuleRules
 				"EnhancedInput",          // For Enhanced Input System support
 				"InputCore",              // For input types
 				"AudioCapture",           // For microphone input
-				"AudioCaptureCore", "StateTreeModule", "StateTreeEditorModule" // For FAudioCaptureSynth
+				"AudioCaptureCore",       // For FAudioCaptureSynth
+				"StateTreeModule",
+				"StateTreeEditorModule",
+				"PropertyBindingUtils",
+				"AIModule",
 			}
 		);
 		
